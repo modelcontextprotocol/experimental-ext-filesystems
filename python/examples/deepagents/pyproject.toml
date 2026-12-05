@@ -1,0 +1,28 @@
+[project]
+name = "mcp-ext-filesystems-deepagents-example"
+version = "0.0.0"
+description = "A deepagents backend over MCP Resources, using the Resource operations prototype when the server offers it"
+# 3.10 reached end of life on 2026-10-01. 3.11 is deepagents' floor.
+requires-python = ">=3.11"
+dependencies = [
+    "deepagents==0.7.44",
+    "mcp>=2.3,<3",
+    "mcp-ext-filesystems",
+]
+
+[dependency-groups]
+dev = ["pytest", "anyio", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+mcp-ext-filesystems = { path = "../../sdk", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"

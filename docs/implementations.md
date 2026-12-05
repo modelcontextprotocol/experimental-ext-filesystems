@@ -21,3 +21,4 @@ To add or update a row, open a pull request. Keep notes to one line.
 
 | Implementation | Status | Notes |
 | :--- | :--- | :--- |
+| [deepagents backend](../python/examples/deepagents/) | `prototype` | deepagents' file tools over `resources/*` as a `CompositeBackend` route; read-only on servers without the extension |
