@@ -40,6 +40,7 @@ Optional, if the server reads back what it stores: after step 7, `resources/read
 | # | Connection | Request | Expect |
 | :--- | :--- | :--- | :--- |
 | 1 | A | `resources/write {uri: <U>, contents: {text: "a"}, ifNoneMatch: "*"}` | Result. Save `revision` as `<R1>`. |
-| 2 | A | `resources/write {uri: <U>, contents: {text: "b"}}` | Error. Code is `-32602` (Invalid params). |
-| 3 | A | `resources/write {uri: <U>, contents: {text: "b"}, ifMatch: <R1>, ifNoneMatch: "*"}` | Error. Code is `-32602` (Invalid params). |
-| 4 | A | `resources/stat {uri: <U>}` | Result. `revision` = `<R1>`. Neither rejected write changed anything. |
+| 2 | A | `resources/write {uri: <U>, contents: {text: "b"}}` | Error. Code is `-32602` (Invalid params). `data.uri` = `<U>`, `data.reason` = `"invalidPrecondition"`. |
+| 3 | A | `resources/write {uri: <U>, contents: {text: "b"}, ifMatch: <R1>, ifNoneMatch: "*"}` | Error. Code is `-32602` (Invalid params). `data.uri` = `<U>`, `data.reason` = `"invalidPrecondition"`. |
+| 4 | A | `resources/write {uri: <U>, contents: {text: "b"}, ifNoneMatch: <R1>}` | Error. Code is `-32602` (Invalid params). `data.uri` = `<U>`, `data.reason` = `"invalidPrecondition"`. |
+| 5 | A | `resources/stat {uri: <U>}` | Result. `revision` = `<R1>`. No rejected write changed anything. |

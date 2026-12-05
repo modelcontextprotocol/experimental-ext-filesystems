@@ -1,9 +1,9 @@
 """Typed errors for Resource operations.
 
-Not found and invalid URI reuse `-32602` (Invalid params), the code core `resources/read` and SEP-2640's
-`resources/directory/read` use for unknown resources. Precondition failures and unsupported operations need
-codes of their own; the values below are provisional placeholders in the implementation-defined band
-(-32000..-32019), pending allocation. Every error carries `data.uri` and `data.reason`.
+Not found, invalid URI, and an invalid write precondition reuse `-32602` (Invalid params), the code core
+`resources/read` and SEP-2640's `resources/directory/read` use for unknown resources. Precondition failures and
+unsupported operations need codes of their own; the values below are provisional placeholders in the
+implementation-defined band (-32000..-32019), pending allocation. Every error carries `data.uri` and `data.reason`.
 """
 
 from __future__ import annotations
@@ -49,6 +49,13 @@ class InvalidResourceUri(ResourceOperationError):
         super().__init__(uri, f"Invalid resource URI {uri!r}: {detail}")
 
 
+class InvalidPrecondition(ResourceOperationError):
+    reason = "invalidPrecondition"
+
+    def __init__(self, uri: str) -> None:
+        super().__init__(uri, f'resources/write needs exactly one of ifMatch or ifNoneMatch: "*": {uri}')
+
+
 class RevisionMismatch(ResourceOperationError):
     code_value = PRECONDITION_FAILED
     reason = "revisionMismatch"
@@ -85,6 +92,8 @@ def from_mcp_error(error: MCPError) -> MCPError:
         return ResourceNotFound(uri)
     if error.code == INVALID_PARAMS and reason == "invalidUri":
         return InvalidResourceUri(uri)
+    if error.code == INVALID_PARAMS and reason == "invalidPrecondition":
+        return InvalidPrecondition(uri)
     if error.code == PRECONDITION_FAILED and isinstance(current, str):
         if reason == "revisionMismatch":
             return RevisionMismatch(uri, current)

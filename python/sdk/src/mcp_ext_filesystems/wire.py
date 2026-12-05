@@ -15,7 +15,7 @@ from mcp_types import (
     Result,
     TextResourceContents,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 EXTENSION_ID = "io.modelcontextprotocol/resource-operations"
@@ -79,18 +79,18 @@ class StatResult(CacheableResult):
 
 
 class WriteParams(RequestParams):
-    """Exactly one precondition, as with HTTP PUT: `ifMatch` updates that revision, `ifNoneMatch: "*"` creates."""
+    """Exactly one precondition, as with HTTP PUT: `ifMatch` updates that revision, `ifNoneMatch: "*"` creates.
+
+    The rule is checked by the server handler, not here, so the error can carry `data.uri` and `data.reason`.
+    """
 
     uri: str
     contents: WriteContents
     if_match: str | None = None
-    if_none_match: Literal["*"] | None = None
+    if_none_match: str | None = None
 
-    @model_validator(mode="after")
-    def _exactly_one_precondition(self) -> WriteParams:
-        if (self.if_match is None) == (self.if_none_match is None):
-            raise ValueError('exactly one of ifMatch or ifNoneMatch: "*" is required')
-        return self
+    def has_one_precondition(self) -> bool:
+        return (self.if_match is None) != (self.if_none_match is None) and self.if_none_match in (None, "*")
 
 
 class WriteResult(Result):

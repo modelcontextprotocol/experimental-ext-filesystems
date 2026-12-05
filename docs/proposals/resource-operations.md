@@ -174,7 +174,7 @@ The cleaner long-term shape is probably for one definition to live in one place 
 | URI malformed, or not a directory (`resources/directory/read`) | `-32602` Invalid params | `invalidUri` | `uri` |
 | `ifMatch` does not match | `-32010` (provisional) | `revisionMismatch` | `uri`, `currentRevision` |
 | `ifNoneMatch: "*"` on an existing URI | `-32010` (provisional) | `alreadyExists` | `uri`, `currentRevision` |
-| `resources/write` with neither or both of `ifMatch` and `ifNoneMatch`, or `ifNoneMatch` other than `"*"` | `-32602` Invalid params | | |
+| `resources/write` with neither or both of `ifMatch` and `ifNoneMatch`, or `ifNoneMatch` other than `"*"` | `-32602` Invalid params | `invalidPrecondition` | `uri` |
 | Operation not supported for this URI (read-only scheme, directory, ancestor is a file) | `-32011` (provisional) | `notSupported` | `uri` |
 | Extension not declared, or wrong protocol version | `-32601` Method not found | | |
 
