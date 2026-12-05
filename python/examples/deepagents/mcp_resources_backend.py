@@ -4,6 +4,12 @@ Reads use core `resources/list` and `resources/read`. When the server advertises
 Resource operations extension, `ls` uses `resources/directory/read` and writes, edits and deletes use
 `resources/stat`, `resources/write` and `resources/delete` with revision preconditions.
 
+With `cache=True` the backend keeps each file it reads or writes with its revision. `write_file` on a file the
+agent has read is conditional on the revision it read, and `edit_file` writes against the cached revision
+first. Inside `async with backend.watching():` a `subscriptions/listen` stream marks entries stale when the
+server reports a change, so fresh entries are served without a request. Outside it, every hit is revalidated
+with a `stat`.
+
 Async only: run the agent with `ainvoke` or `astream`. The MCP session is bound to one event loop.
 """
 
@@ -11,9 +17,14 @@ from __future__ import annotations
 
 import base64
 import binascii
+from collections import Counter
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+import anyio
+import anyio.abc
 from deepagents.backends.protocol import (
     BackendProtocol,
     DeleteResult,
@@ -40,10 +51,13 @@ from deepagents.backends.utils import (
     slice_read_response,
 )
 from mcp.client.session import ClientSession
+from mcp.client.subscriptions import ResourceUpdated, listen
 from mcp.shared.exceptions import MCPError
 from mcp_ext_filesystems import (
+    REVISION_META_KEY,
     AlreadyExists,
     InvalidResourceUri,
+    OperationNotSupported,
     ResourceNotFound,
     ResourceOperationsClient,
     RevisionMismatch,
@@ -53,6 +67,23 @@ from mcp_ext_filesystems.wire import DIRECTORY_MIME_TYPE, EXTENSION_ID, BlobCont
 from mcp_types import INVALID_PARAMS, PaginatedRequestParams, Resource, TextResourceContents
 
 ASYNC_ONLY = "McpResourcesBackend is async only. Run the agent with ainvoke or astream."
+READ_ONLY = "Error: read-only. The MCP server does not allow changes here (notSupported)."
+CHANGED_SINCE_READ = "Error: the file changed after you last read it. Read it again, then redo your change."
+
+
+def _refused(error: MCPError) -> str:
+    return READ_ONLY if isinstance(error, OperationNotSupported) else f"Error: {error.message}"
+
+
+@dataclass
+class _Cached:
+    data: FileData
+    revision: str
+    mime_type: str | None = None
+    fresh: bool = False
+    """No change event has arrived since the entry was stored, on a stream that was open before it was."""
+    own: bool = False
+    """Stored from this backend's own write."""
 
 
 @dataclass
@@ -98,12 +129,24 @@ class McpResourcesBackend(BackendProtocol):
     `root` has no trailing slash, for example `mem://tickets`. Mount it under a `CompositeBackend` route.
     """
 
-    def __init__(self, session: ClientSession, root: str, *, max_edit_retries: int = 3) -> None:
+    def __init__(self, session: ClientSession, root: str, *, max_edit_retries: int = 3, cache: bool = False) -> None:
         self._session = session
         self._root = root.rstrip("/")
         self._ops = ResourceOperationsClient(session)
         self._max_edit_retries = max_edit_retries
         self.edit_conflicts = 0
+        self._cache_on = cache
+        self._cache: dict[str, _Cached] = {}
+        self._changes: dict[str, int] = {}
+        self._watched: frozenset[str] = frozenset()
+        self._watch_tg: anyio.abc.TaskGroup | None = None
+        self._watch_lock: anyio.Lock | None = None
+        self._stop_stream: anyio.Event | None = None
+        self.stats: Counter[str] = Counter()
+
+    @property
+    def _caching(self) -> bool:
+        return self._cache_on and self.writable
 
     @property
     def writable(self) -> bool:
@@ -178,6 +221,105 @@ class McpResourcesBackend(BackendProtocol):
         files = await self._walk(root) if self._directory_read else await self._list_all()
         return _filter_files_by_path(files, root)
 
+    # Cache and change events
+
+    @asynccontextmanager
+    async def watching(self) -> AsyncIterator[McpResourcesBackend]:
+        """Keep cached entries fresh with a `subscriptions/listen` stream while the block runs."""
+        async with anyio.create_task_group() as tg:
+            self._watch_tg = tg
+            self._watch_lock = anyio.Lock()
+            try:
+                yield self
+            finally:
+                self._watch_tg = None
+                self._watched = frozenset()
+                tg.cancel_scope.cancel()
+
+    async def _watch(self, uris: Iterable[str]) -> None:
+        if self._watch_tg is None or self._watch_lock is None:
+            return
+        async with self._watch_lock:
+            wanted = self._watched | set(uris)
+            if wanted == self._watched:
+                return
+            # A stream's filter is fixed when it opens, and subscriptions are per URI. To watch one more file,
+            # open a stream for the larger set, wait for its acknowledgment, then close the old one.
+            stop = await self._watch_tg.start(self._stream, sorted(wanted))
+            if self._stop_stream is not None:
+                self._stop_stream.set()
+            self._stop_stream = stop
+            self._watched = frozenset(wanted)
+
+    async def _stream(self, uris: list[str], *, task_status: anyio.abc.TaskStatus[anyio.Event]) -> None:
+        stop = anyio.Event()
+        async with listen(self._session, resource_subscriptions=uris) as subscription:
+            self.stats["listens"] += 1
+            self.stats["listen_uris"] += len(uris)
+            task_status.started(stop)
+            async with anyio.create_task_group() as tg:
+
+                async def consume() -> None:
+                    async for event in subscription:
+                        if isinstance(event, ResourceUpdated):
+                            self._on_updated(event.uri)
+
+                tg.start_soon(consume)
+                await stop.wait()
+                tg.cancel_scope.cancel()
+
+    def _on_updated(self, uri: str) -> None:
+        self.stats["events"] += 1
+        self._changes[uri] = self._changes.get(uri, 0) + 1
+        entry = self._cache.get(uri)
+        if entry is not None:
+            entry.fresh = False
+
+    def _fresh_since(self, uri: str, changes: int) -> bool:
+        return uri in self._watched and self._changes.get(uri, 0) == changes
+
+    async def _read_tracked(self, path: str, listed: Resource | None = None) -> _Cached:
+        """Read through the cache: free on a fresh hit, one `stat` to revalidate, or `stat` then `read`.
+
+        `listed` is the file's entry from a directory listing, whose `_meta` revision replaces the `stat`.
+        """
+        uri = self._uri(path)
+        await self._watch([uri])
+        entry = self._cache.get(uri)
+        listed_revision = (listed.meta or {}).get(REVISION_META_KEY) if listed is not None else None
+        if entry is not None and (entry.revision == listed_revision if listed_revision else entry.fresh):
+            self.stats["hits"] += 1
+            return entry
+        changes = self._changes.get(uri, 0)
+        if listed_revision:
+            revision, mime_type = listed_revision, listed.mime_type if listed else None
+        else:
+            # Reads carry no revision, so stat first. If the file changes between the two, the revision is older
+            # than the content and the next conditional write fails safely.
+            stat = await self._ops.stat(uri)
+            revision, mime_type = stat.revision, stat.resource.mime_type
+            if entry is not None and entry.revision == revision:
+                self.stats["revalidated"] += 1
+                if entry.own:
+                    self.stats["revalidated_own_write"] += 1
+                entry.fresh = self._fresh_since(uri, changes)
+                return entry
+        entry = _Cached(await self._fetch(path), revision, mime_type)
+        self.stats["fetched"] += 1
+        entry.fresh = self._fresh_since(uri, changes)
+        self._cache[uri] = entry
+        return entry
+
+    def _remember(self, uri: str, text: str, mime_type: str | None, revision: str, changes: int) -> None:
+        if self._caching:
+            self._cache[uri] = _Cached(
+                create_file_data(text), revision, mime_type, self._fresh_since(uri, changes), own=True
+            )
+
+    def _forget_under(self, uri: str) -> None:
+        for key in [k for k in self._cache if k == uri or k.startswith(uri + "/")]:
+            del self._cache[key]
+
     # Reading
 
     async def _fetch(self, path: str) -> FileData:
@@ -218,7 +360,7 @@ class McpResourcesBackend(BackendProtocol):
 
     async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         try:
-            file_data = await self._fetch(file_path)
+            file_data = (await self._read_tracked(file_path)).data if self._caching else await self._fetch(file_path)
         except MCPError as error:
             if error.code == INVALID_PARAMS:
                 return ReadResult(error=f"Error: File '{file_path}' not found")
@@ -248,9 +390,14 @@ class McpResourcesBackend(BackendProtocol):
                 return GrepResult(error=str(error))
             candidates = {p: r for p, r in candidates.items() if matcher(_relative_to_root(p, root))}
         files: dict[str, FileData] = {}
-        for file_path in candidates:
+        if self._caching:
+            await self._watch(self._uri(p) for p in candidates)
+        for file_path, resource in candidates.items():
             try:
-                files[file_path] = await self._fetch(file_path)
+                if self._caching:
+                    files[file_path] = (await self._read_tracked(file_path, resource)).data
+                else:
+                    files[file_path] = await self._fetch(file_path)
             except MCPError:
                 continue
         return grep_matches_from_files(files, pattern, path, glob, max_count=max_count)
@@ -273,16 +420,34 @@ class McpResourcesBackend(BackendProtocol):
             return WriteResult(error="Error: read-only. The MCP server does not support resources/write.")
         uri = self._uri(file_path)
         contents = TextContents(text=content)
+        changes = self._changes.get(uri, 0)
+        entry = self._cache.get(uri) if self._caching else None
         try:
-            await self._ops.write(uri, contents, if_none_match="*")
-        except AlreadyExists as taken:
-            # deepagents' write overwrites. Overwrite the revision the server just reported.
-            try:
-                await self._ops.write(uri, contents, if_match=taken.current_revision)
-            except RevisionMismatch:
-                return WriteResult(error=f"Error: '{file_path}' changed during the write. Read it and try again.")
+            if entry is not None:
+                # The agent read this file: replace only the revision it read.
+                try:
+                    result = await self._ops.write(
+                        uri, TextContents(text=content, mime_type=entry.mime_type), if_match=entry.revision
+                    )
+                except (RevisionMismatch, ResourceNotFound):
+                    del self._cache[uri]
+                    self.stats["stale_writes_refused"] += 1
+                    return WriteResult(error=CHANGED_SINCE_READ)
+            else:
+                try:
+                    result = await self._ops.write(uri, contents, if_none_match="*")
+                except AlreadyExists as taken:
+                    # deepagents' write overwrites. Overwrite the revision the server just reported.
+                    self.stats["blind_overwrites"] += 1
+                    try:
+                        result = await self._ops.write(uri, contents, if_match=taken.current_revision)
+                    except RevisionMismatch:
+                        return WriteResult(
+                            error=f"Error: '{file_path}' changed during the write. Read it and try again."
+                        )
         except MCPError as error:
-            return WriteResult(error=f"Error: {error.message}")
+            return WriteResult(error=_refused(error))
+        self._remember(uri, content, entry.mime_type if entry else None, result.revision, changes)
         return WriteResult(path=file_path)
 
     async def aedit(
@@ -294,6 +459,8 @@ class McpResourcesBackend(BackendProtocol):
     ) -> EditResult:
         if not self.writable:
             return EditResult(error="Error: read-only. The MCP server does not support resources/write.")
+        if self._caching:
+            return await self._edit_cached(file_path, old_string, new_string, replace_all)
         uri = self._uri(file_path)
         for _ in range(self._max_edit_retries + 1):
             # Stat before read: if the file changes after the stat, the write's ifMatch fails and we retry.
@@ -319,7 +486,46 @@ class McpResourcesBackend(BackendProtocol):
                 self.edit_conflicts += 1
                 continue
             except MCPError as error:
+                return EditResult(error=_refused(error))
+            return EditResult(path=file_path, occurrences=occurrences)
+        return EditResult(error=f"Error: '{file_path}' kept changing during the edit. Read it and try again.")
+
+    async def _edit_cached(self, file_path: str, old_string: str, new_string: str, replace_all: bool) -> EditResult:
+        uri = self._uri(file_path)
+        for _ in range(self._max_edit_retries + 1):
+            # Write against the cached revision without a stat. The precondition is the check: a stale entry
+            # fails with revisionMismatch and the next pass reads the current revision.
+            entry = self._cache.get(uri)
+            checked = entry is None or entry.fresh
+            try:
+                if entry is None:
+                    entry = await self._read_tracked(file_path)
+            except MCPError as error:
+                if error.code == INVALID_PARAMS:
+                    return EditResult(error=f"Error: File '{file_path}' not found")
                 return EditResult(error=f"Error: {error.message}")
+            if entry.data["encoding"] == "base64":
+                return EditResult(error="Error: Cannot edit binary files with text replacements.")
+            replaced = perform_string_replacement(entry.data["content"], old_string, new_string, replace_all)
+            if isinstance(replaced, str):
+                if checked:
+                    return EditResult(error=replaced)
+                # The cached copy may be out of date. Drop it and try against the current file.
+                del self._cache[uri]
+                continue
+            new_content, occurrences = replaced
+            changes = self._changes.get(uri, 0)
+            try:
+                result = await self._ops.write(
+                    uri, TextContents(text=new_content, mime_type=entry.mime_type), if_match=entry.revision
+                )
+            except (RevisionMismatch, ResourceNotFound):
+                self.edit_conflicts += 1
+                self._cache.pop(uri, None)
+                continue
+            except MCPError as error:
+                return EditResult(error=_refused(error))
+            self._remember(uri, new_content, entry.mime_type, result.revision, changes)
             return EditResult(path=file_path, occurrences=occurrences)
         return EditResult(error=f"Error: '{file_path}' kept changing during the edit. Read it and try again.")
 
@@ -336,7 +542,8 @@ class McpResourcesBackend(BackendProtocol):
             try:
                 await self._ops.delete(self._uri(file_path), if_match=stat.revision)
             except MCPError as error:
-                return DeleteResult(error=f"Error: {error.message}")
+                return DeleteResult(error=_refused(error))
+            self._forget_under(self._uri(file_path))
             return DeleteResult(path=file_path)
         # deepagents deletes recursively. The strawman deletes one resource, so delete each file under the directory.
         try:
@@ -349,7 +556,8 @@ class McpResourcesBackend(BackendProtocol):
                 target_stat = await self._ops.stat(uri)
                 await self._ops.delete(uri, if_match=target_stat.revision)
             except MCPError as error:
-                return DeleteResult(error=f"Error deleting '{target}': {error.message}")
+                return DeleteResult(error=_refused(error))
+        self._forget_under(self._uri(file_path))
         return DeleteResult(path=file_path)
 
     async def adownload_files(self, paths: list[str]) -> list[FileDownloadResponse]:

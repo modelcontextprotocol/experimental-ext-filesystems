@@ -28,13 +28,26 @@ Against a server with only core `resources/list` and `resources/read`, the backe
 
 The backend is async only. Run the agent with `ainvoke` or `astream`.
 
+## Cache
+
+With `McpResourcesBackend(session, root, cache=True)` the backend keeps each file it reads or writes, with its revision:
+
+- A cold read is `resources/stat` then `resources/read`, because read results carry no revision.
+- Inside `async with backend.watching():`, a `subscriptions/listen` stream marks an entry stale when the server sends `notifications/resources/updated` for it. A fresh entry is served with no request. Outside `watching()`, or once stale, an entry is revalidated with `resources/stat`.
+- `edit_file` writes against the cached revision with no `stat`. On `revisionMismatch` it drops the entry and retries on the current file.
+- `write_file` on a file the agent has read uses `ifMatch` with that revision, and on mismatch tells the model to read the file again. On a file it has not read, it overwrites as above.
+
+Subscriptions are per URI and a stream's filter is fixed when it opens, so each newly cached file opens a stream for the larger set and closes the old one.
+
 ## Files
 
 - `mcp_resources_backend.py`: the backend, and `WireLog`, which records each request the client sends and the size of its JSON result.
 - `servers.py`: the same files on two servers. `plain_server()` has static resources only. `wg_server()` serves Resource operations over an `InMemoryStore`, plus a `resources/read` template (see "SDK extension points" 3 in the proposal).
 - `run.py`: one scripted task on both servers, with a fake model that plays back fixed tool calls. No API calls.
 - `run_live.py`: the same task with `claude-opus-5-5`. Needs `ANTHROPIC_API_KEY`.
+- `run_slide15.py`: the layout from slide 15 of the AGNTCon talk ([Unix Philosophy for AI Agents](https://hosted-files.sched.co/agntconmcpconeu26/eb/The%20Unix%20Philosophy%20for%20AI%20Agents%20-%20Filesystems%20as%20the%20Context%20Primitive%20-%202026-09-16.pdf#page=15)). Two agents run at once with `claude-opus-5-5`. Each mounts `/content/` from a server that answers writes with `notSupported` and `/thread/` from a shared writable server, over its own sessions, and keeps `/task/` in its own `StateBackend`. Both add to `/thread/themes.md`. `--mode cache` or `--mode plain`. Needs `ANTHROPIC_API_KEY`.
 - `tests/test_backend.py`: read-only behaviour, `ls` parity between servers, edit retry after a concurrent write, recursive delete.
+- `tests/test_slide15.py`: `notSupported` on `/content/`, a lost update on `/thread/` without the cache and its refusal with it, change events, and edits against the cached revision.
 
 ## Run
 

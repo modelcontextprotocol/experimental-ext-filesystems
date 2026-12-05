@@ -7,7 +7,15 @@ from __future__ import annotations
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.resources import TextResource
 from mcp.server.subscriptions import InMemorySubscriptionBus
-from mcp_ext_filesystems import InMemoryStore, ResourceNotFound, ResourceOperations, TextContents
+from mcp_ext_filesystems import (
+    InMemoryStore,
+    OperationNotSupported,
+    ResourceNotFound,
+    ResourceOperations,
+    TextContents,
+)
+from mcp_ext_filesystems.store import Stat
+from mcp_ext_filesystems.wire import WriteContents
 from mcp_types import TextResourceContents
 
 SEED: dict[str, str] = {
@@ -48,13 +56,54 @@ class ReadableStore(InMemoryStore):
         return entry.contents.text
 
 
+class ReadOnlyStore(ReadableStore):
+    """Serves stat, listing and reads, and answers every write and delete with `notSupported` once sealed."""
+
+    sealed = False
+
+    async def write(self, uri: str, contents: WriteContents, if_match: str | None) -> tuple[str | None, Stat]:
+        if self.sealed:
+            raise OperationNotSupported(uri, "read-only")
+        return await super().write(uri, contents, if_match)
+
+    async def delete(self, uri: str, if_match: str) -> str:
+        raise OperationNotSupported(uri, "read-only")
+
+
 async def wg_server() -> tuple[MCPServer, ReadableStore]:
-    store = ReadableStore(scheme="mem")
-    for rel, text in SEED.items():
+    return await _store_server("wg-resources", ReadableStore(scheme="mem"), SEED)
+
+
+# Slide 15 of the AGNTCon talk: read-only /content/ from one source, a shared /thread/ on another, and a
+# private /task/ per agent (StateBackend). The content log has a second error, for the second agent's ticket.
+CONTENT_SEED: dict[str, str] = {
+    **{f"content/{rel}": text for rel, text in SEED.items() if rel.startswith("tickets/")},
+    "content/logs/2026-12-04.log": SEED["logs/2026-12-04.log"].replace(
+        "2026-12-04T10:52:00Z INFO request ok path=/api/items",
+        "2026-12-04T10:52:00Z ERROR export timed out rows=61234 elapsed=30s",
+    ),
+}
+
+THEMES = "# Themes\n\nShared by the triage agents. One bullet per theme, with the agent's name.\n\n## Themes\n\n"
+
+
+async def content_server() -> tuple[MCPServer, ReadOnlyStore]:
+    store = ReadOnlyStore(scheme="mem")
+    server, _ = await _store_server("content", store, CONTENT_SEED)
+    store.sealed = True
+    return server, store
+
+
+async def thread_server() -> tuple[MCPServer, ReadableStore]:
+    return await _store_server("thread", ReadableStore(scheme="mem"), {"thread/themes.md": THEMES})
+
+
+async def _store_server(name: str, store: ReadableStore, seed: dict[str, str]) -> tuple[MCPServer, ReadableStore]:
+    for rel, text in seed.items():
         await store.write(f"mem://{rel}", TextContents(text=text, mime_type=_mime(rel)), None)
     bus = InMemorySubscriptionBus()
     server = MCPServer(
-        "wg-resources",
+        name,
         subscriptions=bus,
         extensions=[ResourceOperations(store, subscriptions=bus, directory_read=True)],
     )
