@@ -8,6 +8,7 @@ it last, so the second writer works from a stale copy.
     ANTHROPIC_API_KEY=... uv run python run_slide15.py --mode plain --label plain-1
 
 `--mode cache` runs the backends with `cache=True` inside `watching()`. `--mode plain` runs them as in run_live.py.
+`--reads` serves revisions in read results and `resources/range/read` on both servers.
 Writes runs/slide15/<label>/: summary.md, one JSON per agent, the final themes.md, and an STS trace per agent.
 """
 
@@ -241,20 +242,22 @@ def summary(label: str, mode: str, results: dict[str, Any], themes: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-async def main(mode: str, label: str) -> None:
+async def main(mode: str, label: str, reads: bool) -> None:
     out = RUNS / label
     out.mkdir(parents=True, exist_ok=True)
-    content, _ = await content_server()
-    thread, thread_store = await thread_server()
+    content, _ = await content_server(revisions=reads, ranges=reads)
+    thread, thread_store = await thread_server(revisions=reads, ranges=reads)
     results: dict[str, Any] = {}
     async with anyio.create_task_group() as tg:
         tg.start_soon(run_agent, "agent-a", "agent-b", mode, content, thread, out, results)
         tg.start_soon(run_agent, "agent-b", "agent-a", mode, content, thread, out, results)
-    themes = await thread_store.read("mem://thread/themes.md")
+    themes = await thread_store.text("mem://thread/themes.md")
     (out / "themes.md").write_text(themes, encoding="utf-8")
     for name, result in results.items():
         (out / f"{name}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    text = summary(label, mode, results, themes)
+    text = summary(
+        label, mode + (", servers with revisions in reads and range reads" if reads else ""), results, themes
+    )
     (out / "summary.md").write_text(text, encoding="utf-8")
     total = sum(r["cost_usd"] for r in results.values())
     print(text)
@@ -265,5 +268,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["cache", "plain"], default="cache")
     parser.add_argument("--label", required=True)
+    parser.add_argument("--reads", action="store_true")
     args = parser.parse_args()
-    anyio.run(main, args.mode, args.label)
+    anyio.run(main, args.mode, args.label, args.reads)

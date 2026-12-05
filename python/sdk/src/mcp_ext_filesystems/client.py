@@ -22,9 +22,13 @@ from mcp_ext_filesystems.wire import (
     DeleteParams,
     DeleteRequest,
     DeleteResult,
+    LineRange,
     ReadDirectoryParams,
     ReadDirectoryRequest,
     ReadDirectoryResult,
+    ReadRangeParams,
+    ReadRangeRequest,
+    ReadRangeResult,
     StatParams,
     StatRequest,
     StatResult,
@@ -76,6 +80,13 @@ class ResourceOperationsClient:
             if page.next_cursor is None:
                 return resources
             cursor = page.next_cursor
+
+    async def read_range(self, uri: str, offset: int, limit: int, *, if_match: str | None = None) -> ReadRangeResult:
+        """Call `resources/range/read` for `limit` lines from line `offset` (0-based)."""
+        if not (self._settings() or {}).get("rangeRead"):
+            raise RuntimeError(f"server does not advertise {EXTENSION_ID!r} with rangeRead")
+        params = ReadRangeParams(uri=uri, lines=LineRange(offset=offset, limit=limit), if_match=if_match)
+        return await self._send(ReadRangeRequest(params=params), ReadRangeResult)
 
     def _settings(self) -> dict[str, object] | None:
         capabilities = self._session.server_capabilities

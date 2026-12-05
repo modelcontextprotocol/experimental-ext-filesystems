@@ -35,6 +35,14 @@ class Stat:
     revision: str
 
 
+@dataclass(frozen=True)
+class Read:
+    """A resource's contents and the revision they belong to, taken together."""
+
+    contents: ResourceContents
+    revision: str
+
+
 class ResourceStore(Protocol):
     """Backend for the extension.
 
@@ -45,6 +53,13 @@ class ResourceStore(Protocol):
 
     async def stat(self, uri: str) -> Stat:
         """Raise `ResourceNotFound` if `uri` does not exist."""
+        ...
+
+    async def read(self, uri: str) -> Read:
+        """Return the contents of file `uri` with their revision, read atomically.
+
+        Raise `ResourceNotFound` if `uri` does not exist and `InvalidResourceUri` if it is a directory.
+        """
         ...
 
     async def write(self, uri: str, contents: WriteContents, if_match: str | None) -> tuple[str | None, Stat]:
@@ -98,6 +113,14 @@ class InMemoryStore:
         # A directory's revision changes whenever the set of its direct children or any child's revision changes.
         digest = hashlib.sha256(repr(sorted((c.uri, (c.meta or {}).get(REVISION_META_KEY)) for c in children)).encode())
         return Stat(_directory(uri), "d-" + digest.hexdigest()[:16])
+
+    async def read(self, uri: str) -> Read:
+        entry = self._entries.get(uri)
+        if entry is None:
+            if self._children(uri):
+                raise InvalidResourceUri(uri, "a directory, not a file")
+            raise ResourceNotFound(uri)
+        return Read(entry.contents, entry.revision)
 
     async def write(self, uri: str, contents: WriteContents, if_match: str | None) -> tuple[str | None, Stat]:
         if if_match is None:

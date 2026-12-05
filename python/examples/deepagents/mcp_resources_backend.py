@@ -4,6 +4,11 @@ Reads use core `resources/list` and `resources/read`. When the server advertises
 Resource operations extension, `ls` uses `resources/directory/read` and writes, edits and deletes use
 `resources/stat`, `resources/write` and `resources/delete` with revision preconditions.
 
+The backend remembers the revision of each file the agent read or wrote, when the server puts it in read results
+(`contents[]._meta`) or a write result. `write_file` on such a file is conditional on that revision, and
+`edit_file` writes against the revision of the read it edited. When the server advertises `rangeRead`,
+`read_file` fetches only the requested lines with `resources/range/read`.
+
 With `cache=True` the backend keeps each file it reads or writes with its revision. `write_file` on a file the
 agent has read is conditional on the revision it read, and `edit_file` writes against the cached revision
 first. Inside `async with backend.watching():` a `subscriptions/listen` stream marks entries stale when the
@@ -47,6 +52,7 @@ from deepagents.backends.utils import (
     compile_grep_include_glob,
     create_file_data,
     grep_matches_from_files,
+    normalize_read_bounds,
     perform_string_replacement,
     slice_read_response,
 )
@@ -135,6 +141,10 @@ class McpResourcesBackend(BackendProtocol):
         self._ops = ResourceOperationsClient(session)
         self._max_edit_retries = max_edit_retries
         self.edit_conflicts = 0
+        self._seen: dict[str, tuple[str, str | None]] = {}
+        """URI to the revision and MIME type of its last read or write by this backend."""
+        self._reads_carry_revision: bool | None = None
+        """Whether the server's read results carry a revision. Unknown until the first read."""
         self._cache_on = cache
         self._cache: dict[str, _Cached] = {}
         self._changes: dict[str, int] = {}
@@ -152,11 +162,18 @@ class McpResourcesBackend(BackendProtocol):
     def writable(self) -> bool:
         return self._ops.supported()
 
-    @property
-    def _directory_read(self) -> bool:
+    def _setting(self, name: str) -> bool:
         caps = self._session.server_capabilities
         settings = ((caps.extensions if caps else None) or {}).get(EXTENSION_ID) or {}
-        return bool(settings.get("directoryRead"))
+        return bool(settings.get(name))
+
+    @property
+    def _directory_read(self) -> bool:
+        return self._setting("directoryRead")
+
+    @property
+    def _range_read(self) -> bool:
+        return self._setting("rangeRead")
 
     # Paths and URIs
 
@@ -291,6 +308,14 @@ class McpResourcesBackend(BackendProtocol):
             self.stats["hits"] += 1
             return entry
         changes = self._changes.get(uri, 0)
+        if entry is None and not listed_revision and self._reads_carry_revision:
+            data, read_revision, read_mime = await self._fetch_rev(path)
+            if read_revision is not None:
+                entry = _Cached(data, read_revision, read_mime)
+                self.stats["fetched"] += 1
+                entry.fresh = self._fresh_since(uri, changes)
+                self._cache[uri] = entry
+                return entry
         if listed_revision:
             revision, mime_type = listed_revision, listed.mime_type if listed else None
         else:
@@ -304,30 +329,67 @@ class McpResourcesBackend(BackendProtocol):
                     self.stats["revalidated_own_write"] += 1
                 entry.fresh = self._fresh_since(uri, changes)
                 return entry
-        entry = _Cached(await self._fetch(path), revision, mime_type)
+        data, read_revision, _ = await self._fetch_rev(path)
+        entry = _Cached(data, read_revision or revision, mime_type)
         self.stats["fetched"] += 1
         entry.fresh = self._fresh_since(uri, changes)
         self._cache[uri] = entry
+        self._seen[uri] = (entry.revision, mime_type)
         return entry
 
     def _remember(self, uri: str, text: str, mime_type: str | None, revision: str, changes: int) -> None:
+        self._seen[uri] = (revision, mime_type)
         if self._caching:
             self._cache[uri] = _Cached(
                 create_file_data(text), revision, mime_type, self._fresh_since(uri, changes), own=True
             )
 
     def _forget_under(self, uri: str) -> None:
-        for key in [k for k in self._cache if k == uri or k.startswith(uri + "/")]:
-            del self._cache[key]
+        for store in (self._cache, self._seen):
+            for key in [k for k in store if k == uri or k.startswith(uri + "/")]:
+                del store[key]
 
     # Reading
 
     async def _fetch(self, path: str) -> FileData:
+        return (await self._fetch_rev(path))[0]
+
+    async def _fetch_rev(self, path: str) -> tuple[FileData, str | None, str | None]:
+        """Read the whole file. Returns its data, the revision from `contents[]._meta` if any, and its MIME type."""
         result = await self._session.read_resource(self._uri(path))
         contents = result.contents[0]
+        revision = (contents.meta or {}).get(REVISION_META_KEY)
+        self._reads_carry_revision = revision is not None
+        if revision is not None:
+            self._seen[self._uri(path)] = (revision, contents.mime_type)
         if isinstance(contents, TextResourceContents):
-            return create_file_data(contents.text)
-        return create_file_data(contents.blob, encoding="base64")
+            return create_file_data(contents.text), revision, contents.mime_type
+        return create_file_data(contents.blob, encoding="base64"), revision, contents.mime_type
+
+    async def _read_lines(self, file_path: str, offset: int, limit: int) -> ReadResult | None:
+        """`resources/range/read` for the requested lines, or `None` to fall back to a whole read."""
+        offset, limit = normalize_read_bounds(offset, limit)
+        if limit == 0:
+            return None
+        uri = self._uri(file_path)
+        try:
+            result = await self._ops.read_range(uri, offset, limit)
+        except OperationNotSupported:
+            return None
+        self._seen[uri] = (result.revision, result.contents.mime_type)
+        if result.total_lines == 0:
+            return ReadResult(file_data=create_file_data(""))
+        if offset >= result.total_lines:
+            return ReadResult(error=f"Line offset {offset} exceeds file length ({result.total_lines} lines)")
+        text = result.contents.text.replace("\r\n", "\n").replace("\r", "\n")
+        end = result.next_offset if result.next_offset is not None else result.total_lines
+        return ReadResult(
+            file_data=create_file_data(text),
+            total_lines=result.total_lines,
+            start_line=offset + 1,
+            end_line=end,
+            next_offset=result.next_offset,
+        )
 
     # BackendProtocol, async
 
@@ -360,6 +422,10 @@ class McpResourcesBackend(BackendProtocol):
 
     async def aread(self, file_path: str, offset: int = 0, limit: int = 2000) -> ReadResult:
         try:
+            if not self._caching and self._range_read:
+                ranged = await self._read_lines(file_path, offset, limit)
+                if ranged is not None:
+                    return ranged
             file_data = (await self._read_tracked(file_path)).data if self._caching else await self._fetch(file_path)
         except MCPError as error:
             if error.code == INVALID_PARAMS:
@@ -421,16 +487,17 @@ class McpResourcesBackend(BackendProtocol):
         uri = self._uri(file_path)
         contents = TextContents(text=content)
         changes = self._changes.get(uri, 0)
-        entry = self._cache.get(uri) if self._caching else None
+        seen = self._seen.get(uri)
+        mime_type = seen[1] if seen else None
         try:
-            if entry is not None:
-                # The agent read this file: replace only the revision it read.
+            if seen is not None:
+                # The agent read or wrote this file: replace only that revision.
                 try:
                     result = await self._ops.write(
-                        uri, TextContents(text=content, mime_type=entry.mime_type), if_match=entry.revision
+                        uri, TextContents(text=content, mime_type=mime_type), if_match=seen[0]
                     )
                 except (RevisionMismatch, ResourceNotFound):
-                    del self._cache[uri]
+                    self._forget_under(uri)
                     self.stats["stale_writes_refused"] += 1
                     return WriteResult(error=CHANGED_SINCE_READ)
             else:
@@ -447,7 +514,7 @@ class McpResourcesBackend(BackendProtocol):
                         )
         except MCPError as error:
             return WriteResult(error=_refused(error))
-        self._remember(uri, content, entry.mime_type if entry else None, result.revision, changes)
+        self._remember(uri, content, mime_type, result.revision, changes)
         return WriteResult(path=file_path)
 
     async def aedit(
@@ -466,11 +533,17 @@ class McpResourcesBackend(BackendProtocol):
             # Stat before read: if the file changes after the stat, the write's ifMatch fails and we retry.
             # Reading first could pair old content with a newer revision and overwrite someone else's change.
             try:
-                stat = await self._ops.stat(uri)
-                file_data = await self._fetch(file_path)
-            except ResourceNotFound:
-                return EditResult(error=f"Error: File '{file_path}' not found")
+                revision = None
+                if self._reads_carry_revision is not False:
+                    # A read that carries its own revision needs no stat.
+                    file_data, revision, mime_type = await self._fetch_rev(file_path)
+                if revision is None:
+                    stat = await self._ops.stat(uri)
+                    file_data = await self._fetch(file_path)
+                    revision, mime_type = stat.revision, stat.resource.mime_type
             except MCPError as error:
+                if error.code == INVALID_PARAMS:
+                    return EditResult(error=f"Error: File '{file_path}' not found")
                 return EditResult(error=f"Error: {error.message}")
             if file_data["encoding"] == "base64":
                 return EditResult(error="Error: Cannot edit binary files with text replacements.")
@@ -479,14 +552,15 @@ class McpResourcesBackend(BackendProtocol):
                 return EditResult(error=replaced)
             new_content, occurrences = replaced
             try:
-                await self._ops.write(
-                    uri, TextContents(text=new_content, mime_type=stat.resource.mime_type), if_match=stat.revision
+                result = await self._ops.write(
+                    uri, TextContents(text=new_content, mime_type=mime_type), if_match=revision
                 )
             except RevisionMismatch:
                 self.edit_conflicts += 1
                 continue
             except MCPError as error:
                 return EditResult(error=_refused(error))
+            self._seen[uri] = (result.revision, mime_type)
             return EditResult(path=file_path, occurrences=occurrences)
         return EditResult(error=f"Error: '{file_path}' kept changing during the edit. Read it and try again.")
 

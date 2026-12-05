@@ -282,3 +282,46 @@ async def test_directory_read_pages_with_a_cursor() -> None:
         assert second.next_cursor is None
 
         assert [r.uri for r in await ops.read_directory("mem://notes")] == uris
+
+
+def make_range_server(store: InMemoryStore) -> MCPServer:
+    return MCPServer("notes", extensions=[ResourceOperations(store, range_read=True)])
+
+
+async def test_range_read_returns_lines_with_the_revision_and_totals() -> None:
+    store = InMemoryStore()
+    body = "".join(f"line {n}\n" for n in range(10))
+    _, stat = await store.write(URI, text(body), None)
+    async with Client(make_range_server(store)) as client:
+        assert client.session.server_capabilities.extensions == {EXTENSION_ID: {"rangeRead": True}}
+        ops = ResourceOperationsClient(client.session)
+        result = await ops.read_range(URI, 3, 2)
+        assert result.contents.text == "line 3\nline 4\n"
+        assert (result.revision, result.total_lines, result.size, result.next_offset) == (
+            stat.revision,
+            10,
+            len(body),
+            5,
+        )
+        assert (await ops.read_range(URI, 8, 5)).next_offset is None
+        assert (await ops.read_range(URI, 20, 5)).contents.text == ""
+
+
+async def test_range_read_pinned_to_a_stale_revision_fails() -> None:
+    store = InMemoryStore()
+    _, first = await store.write(URI, text("a\nb\n"), None)
+    await store.write(URI, text("a\nc\n"), first.revision)
+    async with Client(make_range_server(store)) as client:
+        with pytest.raises(RevisionMismatch) as raised:
+            await ResourceOperationsClient(client.session).read_range(URI, 0, 1, if_match=first.revision)
+        assert raised.value.current_revision != first.revision
+
+
+async def test_store_read_rejects_directories() -> None:
+    store = InMemoryStore()
+    await store.write(URI, text("x"), None)
+    assert (await store.read(URI)).contents.text == "x"  # type: ignore[union-attr]
+    with pytest.raises(InvalidResourceUri):
+        await store.read("mem://notes")
+    with pytest.raises(ResourceNotFound):
+        await store.read("mem://notes/missing.md")

@@ -139,8 +139,9 @@ def summary(results: list[dict[str, Any]]) -> str:
 
 async def main() -> None:
     RUNS.mkdir(exist_ok=True)
-    wg, _store = await wg_server()
-    results = [await run("plain", plain_server()), await run("wg", wg)]
+    wg, _ = await wg_server()
+    wg_reads, _ = await wg_server(revisions=True, ranges=True)
+    results = [await run("plain", plain_server()), await run("wg", wg), await run("wg-reads", wg_reads)]
     for run_result in results:
         (RUNS / f"{run_result['server']}.json").write_text(json.dumps(run_result, indent=2), encoding="utf-8")
     (RUNS / "summary.md").write_text(summary(results), encoding="utf-8")

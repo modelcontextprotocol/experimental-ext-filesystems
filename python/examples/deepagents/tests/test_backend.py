@@ -54,7 +54,7 @@ async def test_edit_retries_after_a_concurrent_write() -> None:
             if not interfered:
                 interfered = True
                 stat = await store.stat(uri)
-                text = (await store.read(uri)).replace("status: open", "status: blocked")
+                text = (await store.text(uri)).replace("status: open", "status: blocked")
                 await store.write(uri, TextContents(text=text), stat.revision)
             return data
 
@@ -63,7 +63,7 @@ async def test_edit_retries_after_a_concurrent_write() -> None:
 
     assert result.error is None and result.occurrences == 1
     assert backend.edit_conflicts == 1
-    final = await store.read(uri)
+    final = await store.text(uri)
     # Both changes survive: the other writer's and the agent's.
     assert "status: blocked" in final and "owner: ola" in final
     writes = [c for c in log.calls if c.method == "resources/write"]

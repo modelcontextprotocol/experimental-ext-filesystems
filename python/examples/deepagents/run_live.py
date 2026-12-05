@@ -241,19 +241,21 @@ async def main(budget: float, servers: list[str]) -> None:
         if spent >= budget:
             print(f"stopping: spent ${spent:.2f} of ${budget:.2f}")
             break
-        server = plain_server() if name == "plain" else (await wg_server())[0]
+        reads = name == "wg-reads"
+        server = plain_server() if name == "plain" else (await wg_server(revisions=reads, ranges=reads))[0]
         result = await run(name, server)
         spent += result["cost_usd"]
         print(f"{name}: {len(result['turns'])} turns, ${result['cost_usd']:.4f} (total ${spent:.4f})")
         (RUNS / f"live-{name}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
         results.append(result)
-    (RUNS / "live-summary.md").write_text(summary(results), encoding="utf-8")
+    summary_name = "live-summary.md" if servers == ["plain", "wg"] else f"live-summary-{'-'.join(servers)}.md"
+    (RUNS / summary_name).write_text(summary(results), encoding="utf-8")
     print(summary(results))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--budget", type=float, default=4.0)
-    parser.add_argument("--servers", nargs="+", default=["plain", "wg"])
+    parser.add_argument("--servers", nargs="+", choices=["plain", "wg", "wg-reads"], default=["plain", "wg"])
     args = parser.parse_args()
     anyio.run(main, args.budget, args.servers)

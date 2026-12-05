@@ -32,6 +32,8 @@ METHOD_WRITE = "resources/write"
 METHOD_DELETE = "resources/delete"
 METHOD_READ_DIRECTORY = "resources/directory/read"
 """Defined by SEP-2640 (Skills). Served here unchanged; see the proposal's Listing section."""
+METHOD_READ_RANGE = "resources/range/read"
+"""Experimental, not in the strawman: a line range of a text resource, with its revision (PS3.2 to PS3.4)."""
 
 ResourceContents = TextResourceContents | BlobResourceContents
 Effect = Literal["created", "updated", "deleted"]
@@ -116,6 +118,31 @@ class ReadDirectoryResult(PaginatedResult):
     resources: list[Resource]
 
 
+class LineRange(_WireModel):
+    """Lines `offset` (0-based) to `offset + limit`, split as Python's `str.splitlines(keepends=True)` splits."""
+
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(ge=1)
+
+
+class ReadRangeParams(RequestParams):
+    """`ifMatch` pins the read to a revision, so a sequence of partial reads sees one version (PS3.4)."""
+
+    uri: str
+    lines: LineRange
+    if_match: str | None = None
+
+
+class ReadRangeResult(Result):
+    contents: TextResourceContents
+    revision: str
+    total_lines: int
+    size: int
+    """Size of the whole resource in bytes (PS3.3)."""
+    next_offset: int | None = None
+    """The first line after this range, or absent when the range reached the end."""
+
+
 class StatRequest(Request[StatParams, Literal["resources/stat"]]):
     method: Literal["resources/stat"] = "resources/stat"
     params: StatParams
@@ -134,3 +161,8 @@ class DeleteRequest(Request[DeleteParams, Literal["resources/delete"]]):
 class ReadDirectoryRequest(Request[ReadDirectoryParams, Literal["resources/directory/read"]]):
     method: Literal["resources/directory/read"] = "resources/directory/read"
     params: ReadDirectoryParams
+
+
+class ReadRangeRequest(Request[ReadRangeParams, Literal["resources/range/read"]]):
+    method: Literal["resources/range/read"] = "resources/range/read"
+    params: ReadRangeParams

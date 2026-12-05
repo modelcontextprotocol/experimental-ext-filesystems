@@ -49,7 +49,7 @@ async def test_without_the_cache_the_second_write_loses_the_first() -> None:
         seen_b = (await agent_b.aread("/themes.md")).file_data["content"]  # type: ignore[index]
         assert (await agent_b.awrite("/themes.md", seen_b + "- export timeouts (b)\n")).error is None
         assert (await agent_a.awrite("/themes.md", seen_a + "- Safari SSO (a)\n")).error is None
-    final = await store.read(THEMES_URI)
+    final = await store.text(THEMES_URI)
     assert "Safari SSO (a)" in final and "export timeouts (b)" not in final
     assert agent_a.stats["blind_overwrites"] == 1
 
@@ -65,7 +65,7 @@ async def test_with_the_cache_the_stale_write_is_refused_and_redone() -> None:
         assert (await agent_a.awrite("/themes.md", seen_a + "- Safari SSO (a)\n")).error == CHANGED_SINCE_READ
         again = (await agent_a.aread("/themes.md")).file_data["content"]  # type: ignore[index]
         assert (await agent_a.awrite("/themes.md", again + "- Safari SSO (a)\n")).error is None
-    final = await store.read(THEMES_URI)
+    final = await store.text(THEMES_URI)
     assert "Safari SSO (a)" in final and "export timeouts (b)" in final
     assert agent_a.stats["stale_writes_refused"] == 1
 
@@ -125,6 +125,6 @@ async def test_edits_write_against_the_cached_revision() -> None:
     assert result.error is None
     assert agent_a.edit_conflicts == 1
     assert methods(log) == ["write (error)", "stat", "read", "write"]
-    final = await store.read(THEMES_URI)
+    final = await store.text(THEMES_URI)
     assert "export timeouts (b)" in final and "T-090" in final
     assert final.startswith(THEMES.split("## Themes")[0])
