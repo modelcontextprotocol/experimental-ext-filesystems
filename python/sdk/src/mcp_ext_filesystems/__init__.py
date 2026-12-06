@@ -7,6 +7,7 @@ from mcp_ext_filesystems.errors import (
     NOT_SUPPORTED,
     PRECONDITION_FAILED,
     AlreadyExists,
+    InvalidPrecondition,
     InvalidResourceUri,
     OperationNotSupported,
     ResourceNotFound,

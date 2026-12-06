@@ -20,6 +20,7 @@ from mcp_ext_filesystems import (
     REVISION_META_KEY,
     AlreadyExists,
     InMemoryStore,
+    InvalidPrecondition,
     InvalidResourceUri,
     OperationNotSupported,
     ResourceNotFound,
@@ -28,6 +29,7 @@ from mcp_ext_filesystems import (
     RevisionMismatch,
     TextContents,
 )
+from mcp_ext_filesystems.errors import from_mcp_error
 from mcp_ext_filesystems.wire import (
     DIRECTORY_MIME_TYPE,
     DeleteResult,
@@ -37,6 +39,7 @@ from mcp_ext_filesystems.wire import (
     StatParams,
     StatRequest,
     StatResult,
+    WriteResult,
 )
 
 pytestmark = pytest.mark.anyio
@@ -199,12 +202,16 @@ async def test_write_requires_exactly_one_precondition_and_delete_requires_if_ma
                 params=_UncheckedWriteParams(uri=URI, contents=text("two"), if_match=revision, if_none_match="*")
             ),
             _UncheckedWrite(params=_UncheckedWriteParams(uri=URI, contents=text("two"), if_none_match=revision)),
-            _DeleteWithoutIfMatch(params=_UriOnly(uri=URI)),
         )
         for request in requests:
             with pytest.raises(MCPError) as caught:
-                await client.session.send_request(request, DeleteResult)
+                await client.session.send_request(request, WriteResult)
             assert caught.value.code == INVALID_PARAMS
+            assert caught.value.data == {"uri": URI, "reason": "invalidPrecondition"}
+            assert isinstance(from_mcp_error(caught.value), InvalidPrecondition)
+        with pytest.raises(MCPError) as caught:
+            await client.session.send_request(_DeleteWithoutIfMatch(params=_UriOnly(uri=URI)), DeleteResult)
+        assert caught.value.code == INVALID_PARAMS
         assert (await ops.stat(URI)).revision == revision
 
         # The client helper refuses the same mistakes before sending.

@@ -58,6 +58,8 @@ class ResourceOperationsClient:
     ) -> WriteResult:
         """Pass exactly one of `if_match` (update that revision) or `if_none_match="*"` (create if absent)."""
         params = WriteParams(uri=uri, contents=contents, if_match=if_match, if_none_match=if_none_match)
+        if not params.has_one_precondition():
+            raise ValueError('exactly one of ifMatch or ifNoneMatch: "*" is required')
         return await self._send(WriteRequest(params=params), WriteResult)
 
     async def delete(self, uri: str, *, if_match: str) -> DeleteResult:

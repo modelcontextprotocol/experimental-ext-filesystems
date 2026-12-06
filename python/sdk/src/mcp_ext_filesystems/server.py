@@ -20,7 +20,7 @@ from mcp.server.extension import Extension, MethodBinding
 from mcp.server.subscriptions import ResourcesListChanged, ResourceUpdated, SubscriptionBus
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from mcp_ext_filesystems.errors import InvalidResourceUri
+from mcp_ext_filesystems.errors import InvalidPrecondition, InvalidResourceUri
 from mcp_ext_filesystems.store import ResourceStore
 from mcp_ext_filesystems.wire import (
     EXTENSION_ID,
@@ -84,6 +84,8 @@ class ResourceOperations(Extension):
 
     async def _write(self, ctx: ServerRequestContext[Any, Any], params: WriteParams) -> HandlerResult:
         _check_uri(params.uri)
+        if not params.has_one_precondition():
+            raise InvalidPrecondition(params.uri)
         previous, stat = await self._store.write(params.uri, params.contents, params.if_match)
         if previous is None:
             await self._publish(ResourcesListChanged())
