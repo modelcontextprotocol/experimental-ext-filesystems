@@ -19,6 +19,7 @@ from mcp_types import Request, Resource, Result
 from mcp_ext_filesystems.errors import from_mcp_error
 from mcp_ext_filesystems.wire import (
     EXTENSION_ID,
+    SKILLS_EXTENSION_ID,
     DeleteParams,
     DeleteRequest,
     DeleteResult,
@@ -63,27 +64,38 @@ class ResourceOperationsClient:
     async def delete(self, uri: str, *, if_match: str) -> DeleteResult:
         return await self._send(DeleteRequest(params=DeleteParams(uri=uri, if_match=if_match)), DeleteResult)
 
+    def directory_read_supported(self) -> bool:
+        """Whether either this extension or the Skills extension advertised `directoryRead` (proposal, Listing)."""
+        return any(
+            bool((self._extensions().get(ext) or {}).get("directoryRead"))
+            for ext in (EXTENSION_ID, SKILLS_EXTENSION_ID)
+        )
+
     async def read_directory(self, uri: str) -> list[Resource]:
         """Call `resources/directory/read`, following `nextCursor` to the end."""
-        if not (self._settings() or {}).get("directoryRead"):
-            raise RuntimeError(f"server does not advertise {EXTENSION_ID!r} with directoryRead")
+        if not self.directory_read_supported():
+            raise RuntimeError(
+                f"server does not advertise directoryRead under {EXTENSION_ID!r} or {SKILLS_EXTENSION_ID!r}"
+            )
         resources: list[Resource] = []
         cursor: str | None = None
         while True:
             request = ReadDirectoryRequest(params=ReadDirectoryParams(uri=uri, cursor=cursor))
-            page = await self._send(request, ReadDirectoryResult)
+            page = await self._send(request, ReadDirectoryResult, required=False)
             resources.extend(page.resources)
             if page.next_cursor is None:
                 return resources
             cursor = page.next_cursor
 
-    def _settings(self) -> dict[str, object] | None:
+    def _extensions(self) -> dict[str, Any]:
         capabilities = self._session.server_capabilities
-        extensions = capabilities.extensions if capabilities else None
-        return (extensions or {}).get(EXTENSION_ID)
+        return (capabilities.extensions if capabilities else None) or {}
 
-    async def _send(self, request: Request[Any, Any], result_type: type[ResultT]) -> ResultT:
-        if not self.supported():
+    def _settings(self) -> dict[str, object] | None:
+        return self._extensions().get(EXTENSION_ID)
+
+    async def _send(self, request: Request[Any, Any], result_type: type[ResultT], *, required: bool = True) -> ResultT:
+        if required and not self.supported():
             raise RuntimeError(f"server does not advertise {EXTENSION_ID!r}")
         try:
             return await self._session.send_request(request, result_type)

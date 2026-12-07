@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import anyio
 import pytest
@@ -11,7 +11,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.subscriptions import InMemorySubscriptionBus
 from mcp.shared.exceptions import MCPError
 from mcp.shared.subscriptions import ResourceUpdated
-from mcp_types import INVALID_PARAMS, METHOD_NOT_FOUND, Request, RequestParams
+from mcp_types import INVALID_PARAMS, METHOD_NOT_FOUND, Request, RequestParams, ServerCapabilities
 
 from mcp_ext_filesystems import (
     EXTENSION_ID,
@@ -30,6 +30,7 @@ from mcp_ext_filesystems import (
 )
 from mcp_ext_filesystems.wire import (
     DIRECTORY_MIME_TYPE,
+    SKILLS_EXTENSION_ID,
     DeleteResult,
     ReadDirectoryParams,
     ReadDirectoryRequest,
@@ -282,3 +283,28 @@ async def test_directory_read_pages_with_a_cursor() -> None:
         assert second.next_cursor is None
 
         assert [r.uri for r in await ops.read_directory("mem://notes")] == uris
+
+
+class _SkillsOnlySession:
+    """A session whose server declares `directoryRead` under the Skills extension only."""
+
+    def __init__(self) -> None:
+        self.server_capabilities = ServerCapabilities(extensions={SKILLS_EXTENSION_ID: {"directoryRead": True}})
+        self.requests: list[Request[Any, Any]] = []
+
+    async def send_request(
+        self, request: Request[Any, Any], result_type: type[ReadDirectoryResult]
+    ) -> ReadDirectoryResult:
+        self.requests.append(request)
+        return ReadDirectoryResult(resources=[])
+
+
+async def test_directory_read_accepts_the_skills_extension_flag() -> None:
+    session = _SkillsOnlySession()
+    ops = ResourceOperationsClient(session)  # type: ignore[arg-type]
+    assert not ops.supported()
+    assert ops.directory_read_supported()
+    assert await ops.read_directory("skill://demo") == []
+    assert [r.method for r in session.requests] == ["resources/directory/read"]
+    with pytest.raises(RuntimeError):
+        await ops.stat("skill://demo/SKILL.md")

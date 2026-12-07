@@ -33,6 +33,9 @@ METHOD_DELETE = "resources/delete"
 METHOD_READ_DIRECTORY = "resources/directory/read"
 """Defined by SEP-2640 (Skills). Served here unchanged; see the proposal's Listing section."""
 
+SKILLS_EXTENSION_ID = "io.modelcontextprotocol/skills"
+"""SEP-2640's extension, which can also advertise `directoryRead`."""
+
 ResourceContents = TextResourceContents | BlobResourceContents
 Effect = Literal["created", "updated", "deleted"]
 
