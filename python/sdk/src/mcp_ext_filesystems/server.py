@@ -18,20 +18,24 @@ from urllib.parse import urlsplit
 from mcp.server.context import HandlerResult, ServerRequestContext
 from mcp.server.extension import Extension, MethodBinding
 from mcp.server.subscriptions import ResourcesListChanged, ResourceUpdated, SubscriptionBus
+from mcp_types import TextResourceContents
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
 
-from mcp_ext_filesystems.errors import InvalidResourceUri
+from mcp_ext_filesystems.errors import InvalidResourceUri, OperationNotSupported, RevisionMismatch
 from mcp_ext_filesystems.store import ResourceStore
 from mcp_ext_filesystems.wire import (
     EXTENSION_ID,
     METHOD_DELETE,
     METHOD_READ_DIRECTORY,
+    METHOD_READ_RANGE,
     METHOD_STAT,
     METHOD_WRITE,
     DeleteParams,
     DeleteResult,
     ReadDirectoryParams,
     ReadDirectoryResult,
+    ReadRangeParams,
+    ReadRangeResult,
     ResourceChange,
     StatParams,
     StatResult,
@@ -59,13 +63,20 @@ class ResourceOperations(Extension):
         *,
         subscriptions: SubscriptionBus | None = None,
         directory_read: bool = False,
+        range_read: bool = False,
     ) -> None:
         self._store = store
         self._bus = subscriptions
         self._directory_read = directory_read
+        self._range_read = range_read
 
     def settings(self) -> dict[str, Any]:
-        return {"directoryRead": True} if self._directory_read else {}
+        settings: dict[str, Any] = {}
+        if self._directory_read:
+            settings["directoryRead"] = True
+        if self._range_read:
+            settings["rangeRead"] = True
+        return settings
 
     def methods(self) -> Sequence[MethodBinding]:
         bindings = [
@@ -75,6 +86,8 @@ class ResourceOperations(Extension):
         ]
         if self._directory_read:
             bindings.append(MethodBinding(METHOD_READ_DIRECTORY, ReadDirectoryParams, self._read_directory, _VERSIONS))
+        if self._range_read:
+            bindings.append(MethodBinding(METHOD_READ_RANGE, ReadRangeParams, self._read_range, _VERSIONS))
         return bindings
 
     async def _stat(self, ctx: ServerRequestContext[Any, Any], params: StatParams) -> HandlerResult:
@@ -106,6 +119,28 @@ class ResourceOperations(Extension):
         _check_uri(params.uri)
         resources, next_cursor = await self._store.read_directory(params.uri, params.cursor)
         return ReadDirectoryResult(resources=resources, next_cursor=next_cursor)
+
+    async def _read_range(self, ctx: ServerRequestContext[Any, Any], params: ReadRangeParams) -> HandlerResult:
+        _check_uri(params.uri)
+        read = await self._store.read(params.uri)
+        if params.if_match is not None and params.if_match != read.revision:
+            raise RevisionMismatch(params.uri, read.revision)
+        if not isinstance(read.contents, TextResourceContents):
+            raise OperationNotSupported(params.uri, "line ranges need a text resource")
+        text = read.contents.text
+        lines = text.splitlines(keepends=True)
+        start = params.lines.offset
+        end = min(start + params.lines.limit, len(lines))
+        contents = TextResourceContents(
+            uri=params.uri, mime_type=read.contents.mime_type, text="".join(lines[start:end]) if start < end else ""
+        )
+        return ReadRangeResult(
+            contents=contents,
+            revision=read.revision,
+            total_lines=len(lines),
+            size=len(text.encode()),
+            next_offset=end if end < len(lines) else None,
+        )
 
     async def _publish(self, event: ResourceUpdated | ResourcesListChanged) -> None:
         if self._bus is not None:
