@@ -16,6 +16,7 @@ To add or update a row, open a pull request. Keep notes to one line.
 
 | Implementation | Language | Status | Notes |
 | :--- | :--- | :--- | :--- |
+| [mcpfs](https://github.com/leostera/mcpfs) | TypeScript | `prototype` | Git-backed `file:///` server on Cloudflare Workers/Artifacts (`stat`, `write`, `delete`, `directory/read`, SEP-2640 Skills) |
 
 ## Hosts
 
