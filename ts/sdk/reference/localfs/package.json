@@ -1,0 +1,36 @@
+{
+  "name": "@modelcontextprotocol/ext-fs-localfs",
+  "version": "0.1.0",
+  "description": "Stdio MCP server exposing a local folder as localfs:// and runtime-mounted SFTP servers as sftp:// resources with Resource operations.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "ext-fs-localfs": "./dist/cli.js",
+    "ext-fs-myfs": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-fs": "workspace:*",
+    "@modelcontextprotocol/ext-fs-nodefs": "workspace:*",
+    "@modelcontextprotocol/ext-fs-sftp": "workspace:*",
+    "@modelcontextprotocol/server": "catalog:"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@modelcontextprotocol/ext-fs": "workspace:*"
+  }
+}

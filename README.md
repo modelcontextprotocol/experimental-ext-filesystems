@@ -19,7 +19,9 @@ This repository holds the working documents and reference implementations for **
 | [Decision Log](docs/decisions.md) | ADR-lite record of the group's decisions, and the vehicle for proposing changes |
 | [Related Work](docs/related-work.md) | SEPs, extensions, and discussions this work builds on |
 | [Implementations](docs/implementations.md) | Servers, SDKs, and hosts that implement Resource operations |
+| [Research](docs/research/README.md) | Implementation findings on SDK extension adoption and harness integration |
 | [`python/`](python/) | Python reference implementation |
+| [`ts/`](ts/sdk/README.md) | TypeScript client/server SDK, reference servers, and OpenCode example |
 | [`conformance/`](conformance/) | Conformance scenarios for each new method and schema element |
 
 Nothing under `docs/` is part of a specification. A specification will live under `specification/` once the group has accepted text to put there.
@@ -29,6 +31,7 @@ Nothing under `docs/` is part of a specification. A specification will live unde
 | Language | Directory | Package | Status |
 | :--- | :--- | :--- | :--- |
 | Python | `python/sdk/` | `mcp-ext-filesystems` | Prototype |
+| TypeScript | `ts/sdk/` | `@modelcontextprotocol/ext-fs` + reference servers | Prototype |
 
 The charter's success criteria call for reference implementations in at least two Tier 1 SDKs.
 
