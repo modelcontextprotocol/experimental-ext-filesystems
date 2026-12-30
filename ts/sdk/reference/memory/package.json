@@ -1,0 +1,32 @@
+{
+  "name": "@modelcontextprotocol/ext-fs-memory",
+  "version": "0.1.0",
+  "description": "Stdio MCP server backed by the in-memory ResourceStore with Resource operations.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "ext-fs-memory": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-fs": "workspace:*",
+    "@modelcontextprotocol/server": "catalog:"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:"
+  }
+}

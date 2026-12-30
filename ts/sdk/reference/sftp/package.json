@@ -1,0 +1,36 @@
+{
+  "name": "@modelcontextprotocol/ext-fs-sftp",
+  "version": "0.1.0",
+  "description": "MCP server exposing runtime-mounted SFTP servers as sftp:// resources with Resource operations.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "ext-fs-sftp": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-fs": "workspace:*",
+    "@modelcontextprotocol/ext-fs-nodefs": "workspace:*",
+    "@modelcontextprotocol/server": "catalog:",
+    "ssh2-sftp-client": "^13.0.1"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "catalog:",
+    "@types/ssh2": "^1.15.6",
+    "ssh2": "^1.17.0"
+  }
+}
